@@ -2862,12 +2862,25 @@ _get_vpn_ips() {
 	[ -z "$vpnip_remote" ] && [ "$vpnifname" = "bonding-omrvpn" ] && vpnip_remote="10.255.248.1"
 }
 
+# A POST /vpnips the VPS refused, logged once an hour per server. The VPS
+# DNATs every port forward to the router address it carries: with none
+# stored (a fresh VPS), the forwards went nowhere and nothing said why.
+_vpn_ip_refused() { # <reason>
+	local marker="/tmp/.omr-vpnips-refused-${servername}" now last
+	now="$(date +%s)"
+	last="$(cat "$marker" 2>/dev/null)"
+	[ -z "$last" ] && last=0
+	[ "$((now - last))" -ge 3600 ] || return 0
+	logger -t "OMR-VPS" "Server ${servername} refused the VPN addresses ${vpnip_local} and ${vpnip_remote}${ula:+ with the IPv6 prefix ${ula}}: $1"
+	printf '%s' "$now" > "$marker"
+}
+
 # Succeeds only once the VPS holds the tunnel's current addresses: they
 # already matched, or POST /vpnips applied them. Fails when the config
 # couldn't be fetched, the tunnel has no address or peer yet, or the POST
 # was refused or got no answer, so that the wizard's poll tries again.
 _set_vpn_ip() {
-	local settings
+	local settings reason
 	[ -z "$vps_config" ] && vps_config=$(_get_json "config")
 	[ -z "$vps_config" ] && return 1
 	[ "$(uci -q get openmptcprouter.settings.vpn)" = "none" ] && return 0
@@ -2881,11 +2894,26 @@ _set_vpn_ip() {
 	settings='{"remoteip" : "'$vpnip_local'","localip" : "'$vpnip_remote'","ula" : "'$ula'"}'
 	result=$(_set_json "vpnips" "$settings")
 	[ "$(_parse_result "$result")" = "done" ] && return 0
+	reason="$(echo "$result" | jsonfilter -q -e '@.reason')"
 	# The VPS answers this error when it already has all three values. The
 	# /config of an older VPS reports no ULA for any user but userid 0, so
 	# for the others the ULA always looks changed and every run POSTs: in
 	# sync all the same.
-	[ "$(echo "$result" | jsonfilter -q -e '@.reason')" = "Invalid parameters" ]
+	[ "$reason" = "Invalid parameters" ] && return 0
+	[ -n "$reason" ] || return 1
+	_vpn_ip_refused "$reason"
+	# A VPS that doesn't take the ULA (0.1086 and later take a /48 to /64 of
+	# fc00::/7 only, not the public prefix the wizard's "IPv6 Prefix" is for)
+	# refused the tunnel addresses with it: on a fresh VPS, every port forward
+	# was then left out (#4418). Sent again without it, as with no ULA.
+	case "$reason" in
+		*ula*)
+			settings='{"remoteip" : "'$vpnip_local'","localip" : "'$vpnip_remote'"}'
+			[ "$(_parse_result "$(_set_json "vpnips" "$settings")")" = "done" ]
+			return
+			;;
+	esac
+	return 1
 }
 
 # GET /config from ${servername} with its stored token, for the entry points
