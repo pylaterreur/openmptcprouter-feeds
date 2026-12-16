@@ -1,0 +1,36 @@
+# Fork only: Ysurac/openmptcprouter-feeds#446 against develop's pins since
+# d16cd6bd (nDPId ea6f4389, libnDPI d3f6feae): develop's ndpid.conf (afadef2b)
+# and the one of #446 (a2799171), with nDPId and with nDPId-test.
+name: probe-ndpid-446
+on:
+  push:
+    branches: [test/ndpid-446-probe]
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v6
+      - name: Dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential cmake autoconf automake libtool pkg-config libpcap-dev libjson-c-dev zlib1g-dev unzip wget zstd
+      - name: Configs
+        run: |
+          d=$RUNNER_TEMP/probe/up && mkdir -p $d
+          curl -fsSL -o $d/ndpid.conf.develop https://raw.githubusercontent.com/Ysurac/openmptcprouter-feeds/afadef2b24c0a32531bdad5668f990d98aaeeecb/ndpid/files/ndpid.conf
+          cp ndpid/files/ndpid.conf $d/ndpid.conf.fixed
+          diff $d/ndpid.conf.develop $d/ndpid.conf.fixed || true
+      - name: Build and test
+        run: sudo env PROBE_DIR=$RUNNER_TEMP/probe bash .github/probe/ndpid-446.sh
+      - name: Results
+        if: always()
+        run: cat $RUNNER_TEMP/probe/results/n/steps.txt
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: ndpid-446-results
+          path: ${{ runner.temp }}/probe/results
+          retention-days: 7
